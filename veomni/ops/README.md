@@ -50,7 +50,7 @@ when the selected implementation runs.
 | `rope` | `full`, `partial`, `interleave`, `mrope`, `deepseek_v4`, `wan` | `eager`, `liger_kernel`, `torch_npu`, and `triton` where supported; `full` also accepts rank-3 vision layout |
 | `gated_mlp` | `standard`, `geglu` | `eager`, `liger_kernel`; `qat` (`dtype=fp8`, SM90+), `torchao` (`dtype=fp8`, `nvfp4`, or `mxfp4`) and `deepgemm` (native FP8 GEMM, `dtype=fp8`, SM90/SM100) are `standard` only. `liger_kernel` computes SiLU on `standard` and GELU-tanh on `geglu` — the variant fixes the activation, so it is not a choice on that row. Rows take the MLP **module** (`op(self, x, activation=...)`) and pick weights or projections themselves |
 | `linear` | `standard`, `grouped` | `eager`, `qat` (`dtype=fp8`, SM90+), `torchao` (`dtype=fp8`, `nvfp4`, or `mxfp4`, `standard` only), `deepgemm` (native FP8 GEMM, `dtype=fp8`, SM90/SM100). Rows take the projection **module** (`op(self.q_a_proj, x)`), not a weight tensor. A non-quantizing row calls the module, so adapters work; `qat`, `torchao` and `deepgemm` read `weight` and therefore **refuse** a LoRA-wrapped projection — use `eager` for adapter training |
-| `moe_experts` | `standard`, `gpt_oss`, `kimi_k3`, `swiglu_oai` | `eager`, `fused_triton`, `fused_quack`, `qat` (`dtype=fp8` or `fp4`), `deepgemm` (standard, SM90/SM100), `fused_npu` (also the `kimi_k3` Situ experts), `fused_mlu` as supported by the variant |
+| `moe_experts` | `standard`, `gpt_oss`, `kimi_k3`, `swiglu_oai` | `eager`, `fused_triton`, `fused_quack`, `qat` (`dtype=fp8` or `fp4`), `deepgemm` (standard, SM90/SM100), `fused_npu` (also the `kimi_k3` Situ experts), `fused_hyper_megamoe` (standard, Ascend BF16 merged SwiGLU, EP>1), `fused_mlu` as supported by the variant |
 | `moe_experts_lora` | `independent`, `shared` | `eager`, `fused_triton`, `fused_npu` |
 | `cross_entropy_loss` | `standard` | `eager`, `chunk_loss`, `liger_kernel` |
 | `token_logprobs` | `standard` | `eager`, `flash_attn` (GPU Triton cross-entropy), `torch_npu` (Ascend NPU cross-entropy) |
@@ -65,6 +65,57 @@ when the selected implementation runs.
 | `qsa_indexer` | `standard` | `eager` |
 | `minimax_sparse_indexer` | `standard` | `eager` |
 | `minimax_sparse_attention` | `standard` | `eager`, `torch_npu` (Ascend default) |
+
+### Hyper MegaMoE
+
+MegaMoE is provided by the separate
+[HyperMulticore](https://github.com/mindspore-ai/hyper-multicore) package;
+installing HyperParallel alone does not install it.
+
+With VeOmni's Python environment active and matching Torch/torch-npu already
+installed, build and install HyperMulticore for Atlas A3 (`ascend910_93`):
+
+```bash
+git clone https://github.com/mindspore-ai/hyper-multicore.git
+cd hyper-multicore
+source /path/to/cann/set_env.sh
+python -m pip install -r requirements.txt -r requirements-build.txt
+bash build.sh --soc-list ascend910_93 --jobs 16
+python -m pip install --no-deps ./dist/hyper_multicore-*.whl
+```
+
+If a compatible wheel is already available, skip the build and install it with
+`python -m pip install --no-deps /path/to/hyper_multicore.whl` after preparing its
+[runtime dependencies](https://github.com/mindspore-ai/hyper-multicore/blob/master/requirements.txt).
+The wheel must match the Python ABI, CPU architecture, Torch/torch-npu and CANN
+environment. Other devices and build prerequisites are covered in the
+[build guide](https://github.com/mindspore-ai/hyper-multicore/blob/master/docs/build.md).
+
+In each training shell, activate CANN and the installed native kernels **before**
+starting Python or torchrun:
+
+```bash
+source /path/to/cann/set_env.sh
+source "$(command -v hyper_multicore_set_env.bash)"
+hyper_multicore_build_info
+```
+
+Then select the implementation in the VeOmni training YAML:
+
+```yaml
+model:
+  ops_implementation:
+    moe_implementation: fused_hyper_megamoe
+```
+
+Launch the usual training entry point from the VeOmni checkout.
+
+This experimental row executes BF16 merged SwiGLU experts. Router, shared
+experts and model-owned parameters are unchanged. Native-kernel CI coverage
+requires HyperMulticore and its payload; CPU wiring checks do not establish
+distributed numerical or performance parity.
+
+### Other backend notes
 
 The MLU `liger_kernel` rows reuse the CUDA adapters and use
 `MluKernelRequirement` with `requires=("liger_kernel",)`: the Cambricon
