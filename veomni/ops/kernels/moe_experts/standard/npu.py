@@ -17,6 +17,8 @@
 
 from __future__ import annotations
 
+from functools import lru_cache
+
 import torch
 import torch.distributed as dist
 import torch.nn.functional as F
@@ -188,6 +190,33 @@ def _npu_expert_math(permute_tokens, cumsum, fc1_weight, fc2_weight, swiglu_limi
     return npu_group_gemm(activated, fc2_weight, counts)
 
 
+@lru_cache(maxsize=8)
+def _ep_token_markers(num_tokens: int, device: torch.device) -> Tensor:
+    # Two base-128 digits encode up to 32768 token IDs exactly in BF16.
+    token_ids = torch.arange(num_tokens, device=device)
+    return torch.stack((token_ids // 128, token_ids % 128), dim=-1).bfloat16()
+
+
+def _npu_ep_combine(
+    tokens: Tensor, routing_weights: Tensor, selected_experts: Tensor, permutation_mapping: Tensor
+) -> Tensor | None:
+    """Combine native EP outputs with the CANN mapping and FP32 routing weights."""
+    num_tokens = selected_experts.shape[0]
+    # Native EP coalesces repeated token/expert pairs, whereas CANN keeps every slot.
+    if not num_tokens or num_tokens > 32768 or tokens.shape[0] != selected_experts.numel():
+        return None
+
+    import torch_npu
+
+    markers = _ep_token_markers(num_tokens, tokens.device)
+    sorted_markers, mapping = torch_npu.npu_moe_token_permute(markers, selected_experts.int())
+    token_order = sorted_markers[:, 0].long() * 128 + sorted_markers[:, 1].long()
+    if not torch.equal(token_order, permutation_mapping):
+        return None
+    weights = routing_weights.gather(1, selected_experts).float().contiguous()
+    return torch_npu.npu_moe_token_unpermute(tokens, mapping, probs=weights)
+
+
 def npu_ep_fused_moe_forward(
     num_experts: int,
     routing_weights: torch.Tensor,
@@ -204,7 +233,7 @@ def npu_ep_fused_moe_forward(
     """NPU expert-parallel fused MoE forward pass.
 
     Accepts either split fc1 weights or a merged fc1_1_2_weight tensor. The all-to-all
-    plumbing is shared with every other fused row; only the per-rank math is Ascend's.
+    plumbing is shared with every other fused row.
     """
     fc1_weight = _fc1_weight(fc1_1_weight, fc1_2_weight, fc1_1_2_weight).transpose(1, 2)
     return dispatch_to_ep_class(
@@ -217,6 +246,9 @@ def npu_ep_fused_moe_forward(
         fc2_weight.transpose(1, 2),
         swiglu_limit,
         swiglu_alpha,
+        combine=_npu_ep_combine
+        if hidden_states.device.type == "npu" and hidden_states.dtype == torch.bfloat16
+        else None,
     )
 
 

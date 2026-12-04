@@ -139,6 +139,7 @@ def dispatch_to_ep_class(
     selected_experts: torch.Tensor,
     hidden_states: torch.Tensor,
     *ep_class_args: Any,
+    combine: Callable[..., torch.Tensor | None] | None = None,
 ) -> torch.Tensor:
     """Shared EP MoE plumbing: ``preprocess`` + ``token_pre_all2all`` + ``ep_class.apply`` + ``tokens_post_all2all``.
 
@@ -172,6 +173,8 @@ def dispatch_to_ep_class(
             after ``permute_tokens`` and ``cumsum`` — typically the per-rank
             slice of base weights (and, for LoRA variants, LoRA tensors and
             scales).
+        combine: Optional backend combine after the return all-to-all. Returning
+            None selects the standard combine.
 
     Returns:
         ``[B, S, H]`` (or ``[N, H]``) — same shape as ``hidden_states``.
@@ -214,13 +217,14 @@ def dispatch_to_ep_class(
         local_input_permutation_mapping=local_input_permutation_mapping,
         org_hidden_states_shape=org_hidden_states_shape,
         ep_group=ep_state.ep_group,
+        combine=combine,
     )
 
 
 def tokens_post_all2all(
     expert_outputs: torch.Tensor,
     routing_weights: torch.Tensor,
-    selected_experts: int,
+    selected_experts: torch.Tensor,
     num_experts: int,
     input_splits: torch.Tensor,
     output_splits: torch.Tensor,
@@ -229,6 +233,8 @@ def tokens_post_all2all(
     local_input_permutation_mapping: torch.Tensor,
     org_hidden_states_shape: torch.Size,
     ep_group: Optional[dist.ProcessGroup] = None,
+    *,
+    combine: Callable[..., torch.Tensor | None] | None = None,
 ) -> torch.Tensor:
     # group tokens together by expert
     num_local_experts = num_experts // ep_group.size()
@@ -243,6 +249,10 @@ def tokens_post_all2all(
 
     # [tokens, experts]
     weights_idx = generate_weights_idx(routing_weights, selected_experts, num_experts)
+    if combine is not None:
+        output = combine(unpermute_outputs, weights_idx, selected_experts, local_input_permutation_mapping)
+        if output is not None:
+            return output
 
     unpermute_outputs = unpermute(
         unpermute_outputs,
