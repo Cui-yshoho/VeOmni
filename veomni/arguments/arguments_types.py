@@ -1691,9 +1691,10 @@ _NPU_ALLOWED: Dict[str, frozenset] = {
     "kv_round_implementation": frozenset({"none", "triton"}),
     "load_balancing_loss_implementation": frozenset(),
     "cross_entropy_loss_implementation": frozenset({"chunk_loss"}),
-    "moe_implementation": frozenset({"fused_npu", "fused_hyper_megamoe", "qat"}),
+    "moe_implementation": frozenset({"fused_npu", "fused_hyper_megamoe", "fused_hyper_megamoe_hot_replica", "qat"}),
     "engram_implementation": frozenset({"tilelang"}),
-    "moe_router_implementation": frozenset({"tilelang"}),
+    "moe_router_implementation": frozenset({"tilelang", "hyper_megagate"}),
+    "mhc_boundary_implementation": frozenset({"hyper_megamhc"}),
     "minimax_sparse_attention_implementation": frozenset({"torch_npu"}),
     "situ_and_mul_implementation": frozenset({"triton"}),
     "chunk_kda_implementation": frozenset({"ascendc"}),
@@ -1703,7 +1704,9 @@ _NPU_REQUIRED: Dict[str, frozenset] = {
     "rms_norm_implementation": frozenset({"torch_npu"}),
     "rotary_pos_emb_implementation": frozenset({"torch_npu", "cann"}),
     "rotary_pos_emb_vision_implementation": frozenset({"torch_npu"}),
-    "moe_implementation": frozenset({"fused_npu", "fused_hyper_megamoe"}),
+    "moe_implementation": frozenset({"fused_npu", "fused_hyper_megamoe", "fused_hyper_megamoe_hot_replica"}),
+    "moe_router_implementation": frozenset({"hyper_megagate"}),
+    "mhc_boundary_implementation": frozenset({"hyper_megamhc"}),
     "minimax_sparse_attention_implementation": frozenset({"torch_npu"}),
 }
 
@@ -1834,7 +1837,7 @@ class OpsImplementationConfig:
         metadata={
             "help": "MoE experts forward. 'fused_triton' (GPU SM70+ or MLU) | "
             "'fused_quack' (GPU SM90+) | 'deepgemm' (SM90/SM100, dtype='fp8') | 'fused_npu' (NPU) | "
-            "'fused_hyper_megamoe' (NPU, EP > 1, megamoe extra) | "
+            "'fused_hyper_megamoe' (NPU) or 'fused_hyper_megamoe_hot_replica' (A3), both require EP > 1 and the megamoe extra | "
             "'fused_mlu' (MLU Apex grouped-GEMM) | 'qat' (dtype='fp8' or 'fp4') | 'eager'. "
             "Unset: 'fused_triton' on GPU, 'fused_npu' on NPU, 'fused_mlu' on MLU with Apex "
             "and 'fused_triton' otherwise."
@@ -2039,6 +2042,9 @@ class OpsImplementationConfig:
             "9.3.0-beta.2 or newer); it does not support context parallelism. 'eager' uses PyTorch."
         },
     )
+    mhc_boundary_implementation: Literal["eager", "hyper_megamhc"] = field(
+        default="eager", metadata={"help": "DeepSeek-V4.1 attention-to-FFN boundary: eager or hyper_megamhc."}
+    )
     mhc_implementation: Literal["eager", "cann", "tilelang", "triton"] = field(
         default="eager",
         metadata={
@@ -2059,10 +2065,10 @@ class OpsImplementationConfig:
             "TileKernels fused Engram gate on Ascend NPU; 'eager' uses PyTorch."
         },
     )
-    moe_router_implementation: Literal["eager", "tilelang"] = field(
+    moe_router_implementation: Literal["eager", "tilelang", "hyper_megagate"] = field(
         default="eager",
         metadata={
-            "help": "DeepSeek-V4.1 MoE top-k router implementation. 'tilelang' uses TileKernels "
+            "help": "DeepSeek-V4.1 MoE top-k router implementation. 'hyper_megagate' uses HyperMulticore. 'tilelang' uses TileKernels "
             "fused sqrtsoftplus top-k routing on Ascend NPU; 'eager' uses PyTorch."
         },
     )
@@ -2287,6 +2293,11 @@ class OpsImplementationConfig:
                 f"compressor_implementation={self.compressor_implementation!r} is invalid; "
                 "expected one of ['eager', 'cann']."
             )
+
+        for name in ("moe_router_implementation", "mhc_boundary_implementation"):
+            value = getattr(self, name)
+            if value != "eager" and value not in _NPU_ALLOWED[name]:
+                raise ValueError(f"Invalid {name}={value!r}. Expected 'eager' or {sorted(_NPU_ALLOWED[name])}.")
 
         for field_name, npu_ok in _NPU_ALLOWED.items():
             for value in impls_for(field_name):

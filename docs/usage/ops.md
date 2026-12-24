@@ -12,7 +12,7 @@ VeOmni selects tensor-level kernel implementations through `OpsImplementationCon
 | Vision RoPE | `rotary_pos_emb_vision_implementation` | `eager`, `liger_kernel`, `torch_npu` | `liger_kernel` (GPU/MLU), `torch_npu` (NPU), `eager` (fallback) |
 | Gated MLP | `gated_mlp_implementation` | `eager`, `liger_kernel`, `qat`, `torchao`, `deepgemm` | `liger_kernel` (GPU/MLU), `eager` (NPU). Call kwargs (not config): `activation=...`, optional `swiglu_limit=...`, and `clamp_dtype="fp32"\|"input"` (`standard` only; DeepSeek-V4 keeps `fp32`, GLM-5 passes `input`; `qat`/`torchao` default to `input` and honor explicit `fp32`; `deepgemm` always clamps in model dtype and refuses `clamp_dtype!="input"` when `swiglu_limit` is set) |
 | Dense projection | `linear_implementation` | `eager`, `qat`, `torchao`, `deepgemm` | `eager` |
-| MoE experts | `moe_implementation` | `eager`, `fused_triton`, `fused_quack`, `qat`, `deepgemm`, `fused_npu`, `fused_hyper_megamoe`, `fused_mlu` | `fused_triton` (GPU), `fused_npu` (NPU), `fused_mlu` (MLU) |
+| MoE experts | `moe_implementation` | `eager`, `fused_triton`, `fused_quack`, `qat`, `deepgemm`, `fused_npu`, `fused_hyper_megamoe`, `fused_hyper_megamoe_hot_replica`, `fused_mlu` | `fused_triton` (GPU), `fused_npu` (NPU), `fused_mlu` (MLU) |
 | Cross-entropy loss | `cross_entropy_loss_implementation` | `eager`, `liger_kernel`, `chunk_loss` | `liger_kernel` (GPU/MLU), `chunk_loss` (NPU) |
 | Load-balancing loss | `load_balancing_loss_implementation` | `eager`, `triton` | `triton` (GPU), `eager` (NPU) |
 | KV / indexer round | `kv_round_implementation` | `none`, `eager`, `triton` | `none` |
@@ -89,7 +89,49 @@ model:
     moe_implementation: fused_hyper_megamoe
 ```
 
-This backend supports BF16 SwiGLU experts with merged gate/up weights and no clamping.
+Both MegaMoE backends require merged BF16 gate/up weights. A model-provided
+`swiglu_limit` clips the gate from above before SiLU and clips the up branch
+symmetrically. Omit the limit for ordinary SwiGLU.
+
+On Ascend A3, select `fused_hyper_megamoe_hot_replica` to let HyperMulticore
+replicate overloaded experts within the EP group. The planner can keep the
+original placement. For balanced workloads, keep `fused_hyper_megamoe`
+to avoid planning overhead. Leave VeOmni's separate EP load balancer disabled.
+
+### HyperMulticore for DeepSeek-V4.1
+
+The SeedOmni DeepSeek-V4.1 LLM accepts two independent options under its
+`ops_implementation` mapping. Both default to `eager`. Use the installation
+above and choose only the operations required by the workload.
+
+```yaml
+ops_implementation:
+  moe_router_implementation: hyper_megagate
+  mhc_boundary_implementation: hyper_megamhc
+```
+
+MegaGate requires nonempty inputs, `sqrtsoftplus` and
+normalized weights for Top-K greater than one. Text and image correction
+biases and forced uniform image routing are supported. Route replay uses
+VeOmni's standard replay path.
+
+MegaMHC fuses the attention output update, FFN mix prediction, staggered
+collapse and FFN RMSNorm. The rest of the layer keeps its configured mHC
+backend. Training requires BF16, four streams, 20 Sinkhorn iterations, a
+hidden size divisible by 128 up to 5760, and at least the larger of 40 and
+the device AIV core count in tokens. Differences in BF16 rounding can
+change Top-K selections. On A3, use `mhc_implementation: cann` for the
+remaining mHC operations and for the unfused comparison. This keeps the
+residual update closer to MegaMHC than the eager BF16 matrix product.
+
+The default CI skips the optional NPU numerical checks. In an activated
+environment, run the router and mHC checks on one NPU and the expert checks
+on two NPUs.
+
+```bash
+VEOMNI_RUN_HMC_NPU_TEST=1 python -m pytest tests/seed_omni/modules/deepseek_v41/test_deepseek_v41_modules.py -k hyper_multicore
+VEOMNI_RUN_MEGAMOE_NPU_TEST=1 python -m pytest tests/ops/moe_experts/test_hyper_megamoe.py
+```
 
 ## Quantization-Aware Training & Low-Precision Kernels
 

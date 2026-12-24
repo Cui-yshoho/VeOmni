@@ -29,16 +29,15 @@ from veomni.ops.kernels.moe_experts.standard import hyper_megamoe
 from veomni.utils.device import IS_NPU_AVAILABLE, get_device_type, get_torch_device
 
 
+pytestmark = pytest.mark.launch_plan(provider=LaunchSpec(device="cpu"))
 _EP_PLAN = LaunchSpec(nproc=2, device="accelerator")
 
 
-@pytest.mark.launch_plan(provider=LaunchSpec(device="cpu"))
 def test_hyper_megamoe_rejects_unsupported_inputs(monkeypatch):
     empty, weight = torch.empty(0), torch.ones(1)
     args = (weight, weight, weight, empty, empty, weight, weight)
-    for kwargs in ({"activation": "gelu"}, {"swiglu_limit": 1.0}):
-        with pytest.raises(ValueError, match="SwiGLU"):
-            hyper_megamoe.wrapper(*args, num_experts=2, **kwargs)
+    with pytest.raises(ValueError, match="SwiGLU"):
+        hyper_megamoe.wrapper(*args, num_experts=2, activation="gelu")
     with pytest.raises(ValueError, match="merged"):
         hyper_megamoe.wrapper(*args[:3], weight, *args[4:], num_experts=2)
     state = SimpleNamespace(ep_enabled=False, ep_group=None)
@@ -82,38 +81,48 @@ def _run_megamoe():
         proj = operand(num_experts, hidden_size, intermediate_size)
         # Route across both ranks and leave the last expert empty.
         ids = torch.arange(probs.numel()).view_as(probs).remainder(num_experts - 1)
-        expected = torch.zeros_like(x)
-        for expert in range(num_experts):
-            rows, slots = torch.where(ids == expert)
-            gate, value = (x[rows] @ up[expert].T).chunk(2, dim=-1)
-            expert_out = (torch.nn.functional.silu(gate) * value) @ proj[expert].T
-            expected.index_add_(0, rows, expert_out * probs[rows, slots, None].bfloat16().float())
-        expected.square().sum().backward()
+        for limit in (None, 0.05):
+            for tensor in (x, probs, up, proj):
+                tensor.grad = None
+            expected = torch.zeros_like(x)
+            for expert in range(num_experts):
+                rows, slots = torch.where(ids == expert)
+                gate, value = (x[rows] @ up[expert].T).chunk(2, dim=-1)
+                if limit is not None:
+                    # Match the BF16 FC1 output before deciding which elements pass the clamp gradient.
+                    gate, value = gate.bfloat16().float(), value.bfloat16().float()
+                    gate = gate.clamp(max=limit)
+                    value = value.clamp(-limit, limit)
+                expert_out = (torch.nn.functional.silu(gate) * value) @ proj[expert].T
+                expected.index_add_(0, rows, expert_out * probs[rows, slots, None].bfloat16().float())
+            expected.square().sum().backward()
 
-        hidden, gate_up, down = map(local, (x, up, proj))
-        routing = probs.detach().chunk(world_size)[rank].to(device).requires_grad_()
-        selected = ids.chunk(world_size)[rank].to(device)
-        empty = hidden.new_empty(0)
+            hidden, gate_up, down = map(local, (x, up, proj))
+            routing = probs.detach().chunk(world_size)[rank].to(device).requires_grad_()
+            selected = ids.chunk(world_size)[rank].to(device)
+            empty = hidden.new_empty(0)
 
-        with use_parallel_state(state):
-            impl = VeomniOp("moe_experts", "standard", "fused_hyper_megamoe")
-            output = impl(hidden, routing, selected, empty, empty, down, gate_up, num_experts=num_experts)
-            assert output.shape == hidden.shape
-            assert output.dtype == hidden.dtype
-            output.float().square().sum().backward()
+            with use_parallel_state(state):
+                impl = VeomniOp("moe_experts", "standard", "fused_hyper_megamoe")
+                output = impl(
+                    hidden, routing, selected, empty, empty, down, gate_up, num_experts=num_experts, swiglu_limit=limit
+                )
+                assert output.shape == hidden.shape
+                assert output.dtype == hidden.dtype
+                output.float().square().sum().backward()
 
-        for actual, reference in (
-            (output, expected),
-            (hidden.grad, x.grad),
-            (routing.grad, probs.grad),
-            (gate_up.grad, up.grad),
-            (down.grad, proj.grad),
-        ):
-            target = reference.detach().chunk(world_size)[rank]
-            error = (actual.detach().float().cpu() - target).norm() / target.norm()
-            assert error < 0.03, error
-        if rank == world_size - 1:
-            assert not gate_up.grad[-1].count_nonzero() and not down.grad[-1].count_nonzero()
+            for actual, reference in (
+                (output, expected),
+                (hidden.grad, x.grad),
+                (routing.grad, probs.grad),
+                (gate_up.grad, up.grad),
+                (down.grad, proj.grad),
+            ):
+                target = reference.detach().chunk(world_size)[rank]
+                error = (actual.detach().float().cpu() - target).norm() / target.norm()
+                assert error < 0.03, error
+            if rank == world_size - 1:
+                assert not gate_up.grad[-1].count_nonzero() and not down.grad[-1].count_nonzero()
     finally:
         clear_parallel_state()
 

@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import math
+import os
 from pathlib import Path
 
 import pytest
@@ -29,9 +30,12 @@ from veomni.models.seed_omni.configuration_omni import OmniConfig
 from veomni.models.seed_omni.modeling_omni import OmniModel
 from veomni.models.seed_omni.modules.deepseek_v41.llm.configuration import DeepseekV41LlmConfig, shrink_layer_schedule
 from veomni.models.seed_omni.modules.deepseek_v41.llm.modeling import (
+    DeepseekV4RMSNorm,
+    DeepseekV41HyperConnection,
     DeepseekV41Linear,
     DeepseekV41Llm,
     DeepseekV41QuantizedExperts,
+    DeepseekV41TopKRouter,
     make_grouped_linear,
     make_linear,
 )
@@ -699,6 +703,54 @@ class TestLinearFactoryAndOpsBinding:
         experts = DeepseekV41QuantizedExperts(q_cfg, quant_dtype=torch.int8)
         with pytest.raises(ValueError, match="pre-quantized"):
             experts(torch.randn(2, HIDDEN), torch.zeros(2, 2, dtype=torch.long), torch.ones(2, 2))
+
+    @pytest.mark.launch_plan(provider=LaunchSpec(device="accelerator"))
+    @pytest.mark.skipif(
+        not IS_NPU_AVAILABLE or os.getenv("VEOMNI_RUN_HMC_NPU_TEST") != "1",
+        reason="Opt in with VEOMNI_RUN_HMC_NPU_TEST=1 on Ascend with HyperMulticore.",
+    )
+    def test_hyper_multicore_router_and_shifted_boundary(self):
+        pytest.importorskip("hyper_multicore")
+        torch.manual_seed(42)
+        config = tiny_llm_config(hidden_size=512, hc_sinkhorn_iters=20, n_routed_experts=32)
+        router = DeepseekV41TopKRouter(config).to("npu")
+        router.e_score_correction_bias_vl.uniform_(-0.05, 0.05)
+        config._set_ops_implementation({"moe_router_implementation": "hyper_megagate"})
+        fused = DeepseekV41TopKRouter(config).to("npu")
+        fused.load_state_dict(router.state_dict())
+        x = torch.randn(1, 128, 512, device="npu", dtype=torch.bfloat16, requires_grad=True)
+        mask = torch.arange(128, device=x.device).view(1, -1) % 2 == 0
+
+        def route(module):
+            logits, weights, ids = module(x, mask)
+            ids, order = ids.sort(-1)
+            weights = weights.gather(-1, order)
+            grads = torch.autograd.grad(weights.square().sum(), (x, module.weight))
+            return ids, logits, weights, *grads
+
+        for uniform in (False, True):
+            fused._uniform_route_image_mask = router._uniform_route_image_mask = uniform
+            for actual, expected in zip(route(fused), route(router), strict=True):
+                torch.testing.assert_close(actual, expected, rtol=1e-3, atol=1e-5)
+
+        hc = DeepseekV41HyperConnection(config).to("npu")
+        norm = DeepseekV4RMSNorm(512, config.rms_norm_eps, config).to("npu", dtype=x.dtype)
+        residual = torch.randn(1, 128, 4, 512, device=x.device, dtype=x.dtype, requires_grad=True)
+        pre, post, comb = (t.detach().requires_grad_() for t in hc(residual))
+        args = (x, residual, pre, post, comb, hc.fn, hc.scale, hc.base, norm.weight)
+        updated = hc.veomni_mhc_post(x, residual, post, comb)
+        next_pre, next_post, next_comb, collapsed = hc(updated, pre)
+        expected = (updated, next_pre, next_post, next_comb, norm(collapsed))
+        boundary = VeomniOp("mhc", "shifted", "hyper_megamhc")
+        actual = boundary(*args, hc_eps=hc.hc_eps, norm_eps=config.rms_norm_eps)
+        upstream = tuple(torch.randn_like(t) for t in expected)
+        for left, right in zip(
+            (*actual, *torch.autograd.grad(actual, args, upstream)),
+            (*expected, *torch.autograd.grad(expected, args, upstream)),
+            strict=True,
+        ):
+            error = (left.float() - right.float()).norm() / right.float().norm().clamp_min(1e-12)
+            assert error < 0.03, error
 
     def test_module_level_ops_implementation_binds_llm_and_vision_ops(self):
         llm_cfg = tiny_llm_config(
