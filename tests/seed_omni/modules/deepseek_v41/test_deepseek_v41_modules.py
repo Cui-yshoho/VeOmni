@@ -710,7 +710,7 @@ class TestLinearFactoryAndOpsBinding:
         not IS_NPU_AVAILABLE or os.getenv("VEOMNI_RUN_HMC_NPU_TEST") != "1",
         reason="Opt in with VEOMNI_RUN_HMC_NPU_TEST=1 on Ascend with HyperMulticore.",
     )
-    def test_hyper_multicore_router_and_shifted_boundary(self):
+    def test_hyper_multicore_megagate_forward_backward(self):
         pytest.importorskip("hyper_multicore")
         torch.manual_seed(42)
         config = tiny_llm_config(hidden_size=512, hc_sinkhorn_iters=20, n_routed_experts=32)
@@ -734,6 +734,16 @@ class TestLinearFactoryAndOpsBinding:
             for actual, expected in zip(route(fused), route(router), strict=True):
                 torch.testing.assert_close(actual, expected, rtol=1e-3, atol=1e-5)
 
+    @pytest.mark.launch_plan(provider=LaunchSpec(device="accelerator"))
+    @pytest.mark.skipif(
+        not IS_NPU_AVAILABLE or os.getenv("VEOMNI_RUN_HMC_NPU_TEST") != "1",
+        reason="Opt in with VEOMNI_RUN_HMC_NPU_TEST=1 on Ascend with HyperMulticore.",
+    )
+    def test_hyper_multicore_megamhc_forward_backward(self):
+        pytest.importorskip("hyper_multicore")
+        torch.manual_seed(42)
+        config = tiny_llm_config(hidden_size=512, hc_sinkhorn_iters=20, n_routed_experts=32)
+        x = torch.randn(1, 128, 512, device="npu", dtype=torch.bfloat16, requires_grad=True)
         hc = DeepseekV41HyperConnection(config).to("npu")
         norm = DeepseekV4RMSNorm(512, config.rms_norm_eps, config).to("npu", dtype=x.dtype)
         residual = torch.randn(1, 128, 4, 512, device=x.device, dtype=x.dtype, requires_grad=True)

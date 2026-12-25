@@ -128,12 +128,18 @@ the device AIV core count in tokens. Differences in BF16 rounding can
 change Top-K selections.
 
 The default CI skips the optional NPU numerical checks. In an activated
-environment, run the router and mHC checks on one NPU and the expert checks
-on two NPUs.
+environment, expose the devices needed for each test. The MegaMHC test
+also requires `cann_ops_transformer`.
 
 ```bash
+# One NPU. Use -k megagate or -k megamhc to select a single test.
 VEOMNI_RUN_HMC_NPU_TEST=1 python -m pytest tests/seed_omni/modules/deepseek_v41/test_deepseek_v41_modules.py -k hyper_multicore
-VEOMNI_RUN_MEGAMOE_NPU_TEST=1 python -m pytest tests/ops/moe_experts/test_hyper_megamoe.py
+
+# Two NPUs. Check ordinary and clamped SwiGLU against an FP32 reference.
+VEOMNI_RUN_MEGAMOE_NPU_TEST=1 python -m pytest tests/ops/moe_experts/test_hyper_megamoe.py -k ep2
+
+# Four Ascend A3 NPUs. Verify actual expert replication, outputs and gradients.
+VEOMNI_RUN_MEGAMOE_NPU_TEST=1 python -m pytest tests/ops/moe_experts/test_hyper_megamoe.py -k hot_replica
 ```
 
 ## Quantization-Aware Training & Low-Precision Kernels
