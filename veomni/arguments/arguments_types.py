@@ -1693,7 +1693,7 @@ _NPU_ALLOWED: Dict[str, frozenset] = {
     "cross_entropy_loss_implementation": frozenset({"chunk_loss"}),
     "moe_implementation": frozenset({"fused_npu", "fused_hyper_megamoe", "fused_hyper_megamoe_hot_replica", "qat"}),
     "engram_implementation": frozenset({"tilelang"}),
-    "moe_router_implementation": frozenset({"tilelang", "hyper_megagate"}),
+    "moe_router_implementation": frozenset({"tilelang", "fused_hyper_megagate"}),
     "minimax_sparse_attention_implementation": frozenset({"torch_npu"}),
     "situ_and_mul_implementation": frozenset({"triton"}),
     "chunk_kda_implementation": frozenset({"ascendc"}),
@@ -1704,7 +1704,7 @@ _NPU_REQUIRED: Dict[str, frozenset] = {
     "rotary_pos_emb_implementation": frozenset({"torch_npu", "cann"}),
     "rotary_pos_emb_vision_implementation": frozenset({"torch_npu"}),
     "moe_implementation": frozenset({"fused_npu", "fused_hyper_megamoe", "fused_hyper_megamoe_hot_replica"}),
-    "moe_router_implementation": frozenset({"hyper_megagate"}),
+    "moe_router_implementation": frozenset({"fused_hyper_megagate"}),
     "minimax_sparse_attention_implementation": frozenset({"torch_npu"}),
 }
 
@@ -2040,10 +2040,10 @@ class OpsImplementationConfig:
             "9.3.0-beta.2 or newer); it does not support context parallelism. 'eager' uses PyTorch."
         },
     )
-    mhc_implementation: Literal["eager", "cann", "tilelang", "triton", "hyper_megamhc"] = field(
+    mhc_implementation: Literal["eager", "cann", "tilelang", "triton", "fused_hyper_megamhc"] = field(
         default="eager",
         metadata={
-            "help": "Manifold-constrained Hyper-Connection implementation. 'hyper_megamhc' fuses the SeedOmni "
+            "help": "Manifold-constrained Hyper-Connection implementation. 'fused_hyper_megamhc' fuses the SeedOmni "
             "DeepSeek-V4.1 LLM attention-to-FFN boundary on Ascend and uses CANN elsewhere. "
             "'tilelang' enables the "
             "DeepSeek V4/V4.1 TileKernels forward/backward path on NVIDIA SM90+ and Ascend NPU; "
@@ -2062,10 +2062,10 @@ class OpsImplementationConfig:
             "TileKernels fused Engram gate on Ascend NPU; 'eager' uses PyTorch."
         },
     )
-    moe_router_implementation: Literal["eager", "tilelang", "hyper_megagate"] = field(
+    moe_router_implementation: Literal["eager", "tilelang", "fused_hyper_megagate"] = field(
         default="eager",
         metadata={
-            "help": "DeepSeek-V4.1 MoE top-k router implementation. 'hyper_megagate' uses HyperMulticore. 'tilelang' uses TileKernels "
+            "help": "DeepSeek-V4.1 MoE top-k router implementation. 'fused_hyper_megagate' uses HyperMulticore. 'tilelang' uses TileKernels "
             "fused sqrtsoftplus top-k routing on Ascend NPU; 'eager' uses PyTorch."
         },
     )
@@ -2291,9 +2291,9 @@ class OpsImplementationConfig:
                 "expected one of ['eager', 'cann']."
             )
 
-        if self.mhc_implementation == "hyper_megamhc" and not on_npu:
-            raise ValueError("mhc_implementation='hyper_megamhc' requires Ascend NPU but none is available.")
-        if self.moe_router_implementation not in ("eager", "tilelang", "hyper_megagate"):
+        if self.mhc_implementation == "fused_hyper_megamhc" and not on_npu:
+            raise ValueError("mhc_implementation='fused_hyper_megamhc' requires Ascend NPU but none is available.")
+        if self.moe_router_implementation not in ("eager", "tilelang", "fused_hyper_megagate"):
             raise ValueError(f"Invalid moe_router_implementation={self.moe_router_implementation!r}.")
 
         for field_name, npu_ok in _NPU_ALLOWED.items():

@@ -44,7 +44,7 @@ register_op(
 register_op(
     "moe_router",
     "deepseek_v41",
-    "hyper_megagate",
+    "fused_hyper_megagate",
     description="HyperMulticore sqrtsoftplus Top-K routing for text and vision tokens",
     wrapper=hyper_megagate.wrapper,
     requirement=NpuKernelRequirement(),

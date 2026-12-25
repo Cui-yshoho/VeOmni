@@ -716,7 +716,7 @@ class TestLinearFactoryAndOpsBinding:
         config = tiny_llm_config(hidden_size=512, hc_sinkhorn_iters=20, n_routed_experts=32)
         router = DeepseekV41TopKRouter(config).to("npu")
         router.e_score_correction_bias_vl.uniform_(-0.05, 0.05)
-        config._set_ops_implementation({"moe_router_implementation": "hyper_megagate"})
+        config._set_ops_implementation({"moe_router_implementation": "fused_hyper_megagate"})
         fused = DeepseekV41TopKRouter(config).to("npu")
         fused.load_state_dict(router.state_dict())
         x = torch.randn(1, 128, 512, device="npu", dtype=torch.bfloat16, requires_grad=True)
@@ -742,14 +742,14 @@ class TestLinearFactoryAndOpsBinding:
         updated = hc.veomni_mhc_post(x, residual, post, comb)
         next_pre, next_post, next_comb, collapsed = hc(updated, pre)
         expected = (updated, next_pre, next_post, next_comb, norm(collapsed))
-        config._set_ops_implementation({**config.ops_implementation, "mhc_implementation": "hyper_megamhc"})
+        config._set_ops_implementation({**config.ops_implementation, "mhc_implementation": "fused_hyper_megamhc"})
         backbone = DeepseekV41Backbone(config)
         layer = backbone.layers[0]
         assert backbone.veomni_mhc_collapse.impl == "cann"
         assert layer.attn_hc.veomni_mhc_pre.impl == "cann"
         assert layer.veomni_mhc_post.impl == "cann"
         boundary = layer.veomni_boundary
-        assert boundary.impl == "hyper_megamhc"
+        assert boundary.impl == "fused_hyper_megamhc"
         actual = boundary(*args, hc_eps=hc.hc_eps, norm_eps=config.rms_norm_eps)
         upstream = tuple(torch.randn_like(t) for t in expected)
         for left, right in zip(

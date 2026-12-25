@@ -114,7 +114,7 @@ def resolve_module_op_impl(config: Any, field: str, *, variant: str | None = Non
 def _unfused_mhc_impl(config):
     """MegaMHC only replaces the attention-to-FFN boundary. Keep CANN for other mHC sites."""
     impl = resolve_module_op_impl(config, "mhc_implementation")
-    return "cann" if impl == "hyper_megamhc" else impl
+    return "cann" if impl == "fused_hyper_megamhc" else impl
 
 
 class DeepseekV4RMSNorm(_generated.DeepseekV4RMSNorm):
@@ -1680,7 +1680,7 @@ class DeepseekV41DecoderLayer(GradientCheckpointingLayer):
 
         impl = resolve_module_op_impl(config, "mhc_implementation")
         self.veomni_boundary = None
-        if impl == "hyper_megamhc":
+        if impl == "fused_hyper_megamhc":
             if (
                 config.hc_mult != 4
                 or config.hc_sinkhorn_iters != 20

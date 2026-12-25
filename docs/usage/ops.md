@@ -20,7 +20,7 @@ VeOmni selects tensor-level kernel implementations through `OpsImplementationCon
 | Causal Conv1D | `causal_conv1d_implementation` | `eager`, `fla`, `triton` | `fla` (GPU) |
 | Gated delta rule | `chunk_gated_delta_rule_implementation` | `eager`, `fla`, `flash_qla`, `triton`, `fla_npu` | `fla` (GPU) |
 | Kimi K3 KDA / SituGLU | `chunk_kda_implementation`, `situ_and_mul_implementation` | `eager`, `ascendc` / `fla` / `triton` | `ascendc` / `triton` (NPU), `eager` (GPU) |
-| DSA (DeepSeek-V4 / GLM-5.3) & mHC | `dsa_indexer_implementation`, `dsa_attention_implementation`, `mhc_implementation` | `eager`, `cudnn`, `flashmla_cudnn`, `tilelang`, `triton`, `cann`, `hyper_megamhc` (SeedOmni V4.1 LLM only) | `eager` |
+| DSA (DeepSeek-V4 / GLM-5.3) & mHC | `dsa_indexer_implementation`, `dsa_attention_implementation`, `mhc_implementation` | `eager`, `cudnn`, `flashmla_cudnn`, `tilelang`, `triton`, `cann`, `fused_hyper_megamhc` (SeedOmni V4.1 LLM only) | `eager` |
 | DeepSeek-V4.1 KV compressor | `compressor_implementation` | `eager`, `cann` (Ascend NPU; training needs CANN 9.3.0-beta.2 or newer, the 9.2.1 kernel rejects `grad_enabled=true`; no context parallelism) | `eager` |
 | Qwen4-Exp QSA | `qsa_attention_implementation`, `qsa_indexer_implementation` | `eager`, `tilelang`, `torch_npu` | `eager` |
 | MiniMax sparse attn | `minimax_sparse_attention_implementation` | `eager`, `torch_npu` | `torch_npu` (NPU), `eager` (other) |
@@ -102,11 +102,13 @@ to avoid planning overhead. Leave VeOmni's separate EP load balancer disabled.
 
 Select MegaGate and MegaMHC independently in the SeedOmni DeepSeek-V4.1
 LLM's `ops_implementation` mapping. The router and mHC default to `eager`.
+The example also enables MegaMoE, which requires EP > 1.
 
 ```yaml
 ops_implementation:
-  moe_router_implementation: hyper_megagate
-  mhc_implementation: hyper_megamhc
+  moe_implementation: fused_hyper_megamoe
+  moe_router_implementation: fused_hyper_megagate
+  mhc_implementation: fused_hyper_megamhc
   rms_norm_implementation: torch_npu
 ```
 

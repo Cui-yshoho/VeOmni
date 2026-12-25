@@ -235,7 +235,7 @@ register_op(
 register_op(
     "mhc",
     "shifted",
-    "hyper_megamhc",
+    "fused_hyper_megamhc",
     description="HyperMulticore four-stream attention-to-FFN boundary for DeepSeek-V4.1",
     wrapper=shifted.wrapper,
     requirement=_CANN,
