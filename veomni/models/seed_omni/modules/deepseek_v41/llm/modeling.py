@@ -111,6 +111,12 @@ def resolve_module_op_impl(config: Any, field: str, *, variant: str | None = Non
     return None
 
 
+def _unfused_mhc_impl(config):
+    """MegaMHC only replaces the attention-to-FFN boundary. Keep CANN for other mHC sites."""
+    impl = resolve_module_op_impl(config, "mhc_implementation")
+    return "cann" if impl == "hyper_megamhc" else impl
+
+
 class DeepseekV4RMSNorm(_generated.DeepseekV4RMSNorm):
     """RMS norm with VeOmni's fused-kernel dispatch, respecting module-level ``config.ops_implementation``."""
 
@@ -569,7 +575,7 @@ class DeepseekV41HyperConnection(nn.Module):
         self.hc_sinkhorn_iters = config.hc_sinkhorn_iters
         self.hc_eps = config.hc_eps
         self.input_norm = DeepseekV4UnweightedRMSNorm(eps=config.rms_norm_eps, config=config)
-        mhc_impl = resolve_module_op_impl(config, "mhc_implementation")
+        mhc_impl = _unfused_mhc_impl(config)
         self.veomni_mhc_pre = VeomniOp("mhc", "pre", mhc_impl)
         self.veomni_mhc_post = VeomniOp("mhc", "post", mhc_impl)
         mix = (2 + self.hc_mult) * self.hc_mult
@@ -1672,9 +1678,9 @@ class DeepseekV41DecoderLayer(GradientCheckpointingLayer):
         self.ffn_hc = DeepseekV41HyperConnection(config)
         self.veomni_mhc_post = self.attn_hc.veomni_mhc_post
 
-        impl = resolve_module_op_impl(config, "mhc_boundary_implementation")
+        impl = resolve_module_op_impl(config, "mhc_implementation")
         self.veomni_boundary = None
-        if impl not in (None, "eager"):
+        if impl == "hyper_megamhc":
             if (
                 config.hc_mult != 4
                 or config.hc_sinkhorn_iters != 20
@@ -1765,7 +1771,7 @@ class DeepseekV41Backbone(nn.Module):
         )
         self.norm = DeepseekV4RMSNorm(config.hidden_size, eps=config.rms_norm_eps, config=config)
         self.rotary_emb = DeepseekV41RotaryEmbedding(config)
-        self.veomni_mhc_collapse = VeomniOp("mhc", "collapse", resolve_module_op_impl(config, "mhc_implementation"))
+        self.veomni_mhc_collapse = VeomniOp("mhc", "collapse", _unfused_mhc_impl(config))
 
     @property
     def _backbone_config(self) -> DeepseekV41LlmConfig:

@@ -31,6 +31,7 @@ from veomni.models.seed_omni.modeling_omni import OmniModel
 from veomni.models.seed_omni.modules.deepseek_v41.llm.configuration import DeepseekV41LlmConfig, shrink_layer_schedule
 from veomni.models.seed_omni.modules.deepseek_v41.llm.modeling import (
     DeepseekV4RMSNorm,
+    DeepseekV41Backbone,
     DeepseekV41HyperConnection,
     DeepseekV41Linear,
     DeepseekV41Llm,
@@ -741,7 +742,14 @@ class TestLinearFactoryAndOpsBinding:
         updated = hc.veomni_mhc_post(x, residual, post, comb)
         next_pre, next_post, next_comb, collapsed = hc(updated, pre)
         expected = (updated, next_pre, next_post, next_comb, norm(collapsed))
-        boundary = VeomniOp("mhc", "shifted", "hyper_megamhc")
+        config._set_ops_implementation({**config.ops_implementation, "mhc_implementation": "hyper_megamhc"})
+        backbone = DeepseekV41Backbone(config)
+        layer = backbone.layers[0]
+        assert backbone.veomni_mhc_collapse.impl == "cann"
+        assert layer.attn_hc.veomni_mhc_pre.impl == "cann"
+        assert layer.veomni_mhc_post.impl == "cann"
+        boundary = layer.veomni_boundary
+        assert boundary.impl == "hyper_megamhc"
         actual = boundary(*args, hc_eps=hc.hc_eps, norm_eps=config.rms_norm_eps)
         upstream = tuple(torch.randn_like(t) for t in expected)
         for left, right in zip(
@@ -768,6 +776,7 @@ class TestLinearFactoryAndOpsBinding:
         )
         llm = DeepseekV41Llm(llm_cfg)
         layer0 = llm.model.layers[0]
+        assert layer0.veomni_boundary is None
         assert isinstance(llm.model.veomni_mhc_collapse, VeomniOp) and llm.model.veomni_mhc_collapse.impl == "eager"
         assert isinstance(layer0.attn_hc.veomni_mhc_pre, VeomniOp) and layer0.attn_hc.veomni_mhc_pre.impl == "eager"
         assert isinstance(layer0.ffn_hc.veomni_mhc_pre, VeomniOp) and layer0.ffn_hc.veomni_mhc_pre.impl == "eager"

@@ -20,7 +20,7 @@ VeOmni selects tensor-level kernel implementations through `OpsImplementationCon
 | Causal Conv1D | `causal_conv1d_implementation` | `eager`, `fla`, `triton` | `fla` (GPU) |
 | Gated delta rule | `chunk_gated_delta_rule_implementation` | `eager`, `fla`, `flash_qla`, `triton`, `fla_npu` | `fla` (GPU) |
 | Kimi K3 KDA / SituGLU | `chunk_kda_implementation`, `situ_and_mul_implementation` | `eager`, `ascendc` / `fla` / `triton` | `ascendc` / `triton` (NPU), `eager` (GPU) |
-| DSA (DeepSeek-V4 / GLM-5.3) & mHC | `dsa_indexer_implementation`, `dsa_attention_implementation`, `mhc_implementation` | `eager`, `cudnn`, `flashmla_cudnn`, `tilelang`, `triton`, `cann` | `eager` |
+| DSA (DeepSeek-V4 / GLM-5.3) & mHC | `dsa_indexer_implementation`, `dsa_attention_implementation`, `mhc_implementation` | `eager`, `cudnn`, `flashmla_cudnn`, `tilelang`, `triton`, `cann`, `hyper_megamhc` (SeedOmni V4.1 LLM only) | `eager` |
 | DeepSeek-V4.1 KV compressor | `compressor_implementation` | `eager`, `cann` (Ascend NPU; training needs CANN 9.3.0-beta.2 or newer, the 9.2.1 kernel rejects `grad_enabled=true`; no context parallelism) | `eager` |
 | Qwen4-Exp QSA | `qsa_attention_implementation`, `qsa_indexer_implementation` | `eager`, `tilelang`, `torch_npu` | `eager` |
 | MiniMax sparse attn | `minimax_sparse_attention_implementation` | `eager`, `torch_npu` | `torch_npu` (NPU), `eager` (other) |
@@ -100,14 +100,14 @@ to avoid planning overhead. Leave VeOmni's separate EP load balancer disabled.
 
 ### HyperMulticore for DeepSeek-V4.1
 
-The SeedOmni DeepSeek-V4.1 LLM accepts two independent options under its
-`ops_implementation` mapping. Both default to `eager`. Use the installation
-above and choose only the operations required by the workload.
+Select MegaGate and MegaMHC independently in the SeedOmni DeepSeek-V4.1
+LLM's `ops_implementation` mapping. The router and mHC default to `eager`.
 
 ```yaml
 ops_implementation:
   moe_router_implementation: hyper_megagate
-  mhc_boundary_implementation: hyper_megamhc
+  mhc_implementation: hyper_megamhc
+  rms_norm_implementation: torch_npu
 ```
 
 MegaGate requires nonempty inputs, `sqrtsoftplus` and
@@ -116,13 +116,14 @@ biases and forced uniform image routing are supported. Route replay uses
 VeOmni's standard replay path.
 
 MegaMHC fuses the attention output update, FFN mix prediction, staggered
-collapse and FFN RMSNorm. The rest of the layer keeps its configured mHC
-backend. Training requires BF16, four streams, 20 Sinkhorn iterations, a
+collapse and FFN RMSNorm. Other mHC operations use the CANN backend, which
+requires `cann_ops_transformer`. Set `mhc_implementation: cann` to disable
+the boundary fusion. The RMSNorm setting applies outside the fused boundary.
+
+Training requires BF16, four streams, 20 Sinkhorn iterations, a
 hidden size divisible by 128 up to 5760, and at least the larger of 40 and
 the device AIV core count in tokens. Differences in BF16 rounding can
-change Top-K selections. On A3, use `mhc_implementation: cann` for the
-remaining mHC operations and for the unfused comparison. This keeps the
-residual update closer to MegaMHC than the eager BF16 matrix product.
+change Top-K selections.
 
 The default CI skips the optional NPU numerical checks. In an activated
 environment, run the router and mHC checks on one NPU and the expert checks
